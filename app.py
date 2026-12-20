@@ -3,6 +3,7 @@ import os
 import re
 from copy import copy
 import openpyxl
+from openpyxl.styles import Font, PatternFill
 import pandas as pd
 import streamlit as st
 
@@ -107,6 +108,13 @@ def is_merged_secondary(ws, r: int, c: int) -> bool:
     return False
 
 
+def get_merge_anchor(ws, r: int, c: int) -> tuple[int, int]:
+    for rng in ws.merged_cells.ranges:
+        if rng.min_row <= r <= rng.max_row and rng.min_col <= c <= rng.max_col:
+            return (rng.min_row, rng.min_col)
+    return (r, c)
+
+
 def safe_set(ws, r: int, c: int, val) -> None:
     if is_merged_secondary(ws, r, c):
         return
@@ -176,6 +184,15 @@ def shift_rows_with_merges(ws, start_row: int, delta: int, max_col: int = 9) -> 
             end_row=max_r + delta,
             end_column=max_c,
         )
+
+
+def resolve_string_color(brand: str) -> str:
+    b = (brand or "").strip().upper()
+    if "SPAO" in b:
+        return "White"
+    if "MIXXO" in b:
+        return "Black"
+    return ""
 
 
 def load_tracker_df(file_obj) -> pd.DataFrame:
@@ -265,6 +282,10 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
     ws = wb["Packing List"] if "Packing List" in wb.sheetnames else wb.active
     ws.sheet_view.view = "normal"
 
+    brand_val = get_col(mr, ["Brand", "Client Name"])
+    string_color = resolve_string_color(brand_val)
+    carton_tracker_val = get_col(mr, ["Carton No.", "Carton Number", "Carton No", "Carton"])
+
     field_map = [
         (5, ["Brand", "Client Name"]),
         (6, ["Label Order"]),
@@ -294,6 +315,9 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
     total_row = tpl_total_row + delta
     last_item_row = tpl_start + n_items - 1
 
+    white_fill = PatternFill(fill_type="solid", start_color="FFFFFF", end_color="FFFFFF")
+    normal_h_font = Font(name="Calibri", size=11, bold=False, italic=False)
+
     for idx in range(n_items):
         r = tpl_start + idx
         if idx > 0 and r <= last_item_row:
@@ -301,6 +325,8 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
         else:
             ws.row_dimensions[r].height = 21
         item = sku_rows[idx] if idx < len(sku_rows) else {}
+        sku_carton = pick_sku_val(item, ["Carton No.", "Carton Number", "Carton"]) or carton_tracker_val
+
         safe_set(ws, r, 1, idx + 1)
         safe_set(ws, r, 2, pick_sku_val(item, ["SKU", "SKU Code", "Item Code", "款号"]))
         safe_set(ws, r, 3, pick_sku_val(item, ["颜色说明", "Colour", "Color", "颜色代码", "颜色"]))
@@ -309,39 +335,58 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
         safe_set(ws, r, 6, pick_sku_val(item, ["SKU条形码", "国家条形码", "Barcode", "SKU Barcode", "条码"]))
         qty_val = clean_int(pick_sku_val(item, ["RFID订单数量", "Qty (PCS)", "Quantity", "Qty", "数量"]))
         safe_set(ws, r, 7, qty_val)
-        safe_set(ws, r, 8, pick_sku_val(item, ["Carton No.", "Carton"]))
+        safe_set(ws, r, 8, sku_carton)
         safe_set(ws, r, 9, pick_sku_val(item, ["Remarks"]))
 
-    # Total row + Carton Number from Master Tracker
+        # Make Carton No. column white & clean like neighbor cells
+        h_cell = ws.cell(r, 8)
+        h_cell.fill = copy(white_fill)
+        h_cell.font = copy(normal_h_font)
+
+    # Total row + Carton summary
     ws.row_dimensions[total_row].height = 24
     safe_set(ws, total_row, 1, "TOTAL QUANTITY (PCS)")
     safe_set(ws, total_row, 7, f"=SUM(G{tpl_start}:G{last_item_row})")
-    carton_val = get_col(mr, ["Carton No.", "Carton Number", "Carton No", "Carton"])
-    if carton_val != "":
-        safe_set(ws, total_row, 8, carton_val)
+    if carton_tracker_val != "":
+        safe_set(ws, total_row, 8, "1 Carton" if carton_tracker_val.upper().startswith("S-") else carton_tracker_val)
+    h_tot = ws.cell(total_row, 8)
+    h_tot.fill = copy(white_fill)
     safe_set(ws, 3, 9, f"=G{total_row}")
 
-    # ADDITIONAL ACCESSORY -> Lock String auto-sum formula by range
-    lock_row = total_row + 4
-    for r in range(total_row + 1, min(ws.max_row + 1, total_row + 8)):
-        cell_a = str(ws.cell(r, 1).value or "").strip().lower()
-        cell_b = str(ws.cell(r, 2).value or "").strip().lower()
-        if "lock" in cell_a or "lock" in cell_b:
+    # ADDITIONAL ACCESSORY -> Hangtag String Color + Lock String auto-sum
+    lock_row = None
+    for r in range(total_row + 1, min(ws.max_row + 1, total_row + 10)):
+        row_texts = [str(ws.cell(r, c).value or "").strip().lower() for c in range(1, 9)]
+        if any("hangtag string" in t or "lock string" in t for t in row_texts):
             lock_row = r
             break
+    if lock_row is None:
+        lock_row = total_row + 4
+
     if lock_row <= ws.max_row:
         ws.row_dimensions[lock_row].height = 22
-        if not ws.cell(lock_row, 2).value:
-            safe_set(ws, lock_row, 2, "Lock String")
+        if string_color:
+            er, ec = get_merge_anchor(ws, lock_row, 5)
+            ws.cell(er, ec).value = string_color
         g_ref = f"G{total_row}"
         lock_formula = (
             f"=IF({g_ref}<=0,0,"
-            f"IF({g_ref}<=1000,{g_ref}+100,"
-            f"IF({g_ref}<=3000,{g_ref}+200,"
-            f"IF({g_ref}<=5000,{g_ref}+250,"
-            f"IF({g_ref}<=10000,{g_ref}+300,{g_ref}+400)))))"
+            f"IF({g_ref}<=1000,{g_ref}+50,"
+            f"IF({g_ref}<=3000,{g_ref}+150,"
+            f"IF({g_ref}<=5000,{g_ref}+200,"
+            f"IF({g_ref}<=10000,{g_ref}+250,{g_ref}+300)))))"
         )
         safe_set(ws, lock_row, 7, lock_formula)
+
+        # APPROVAL & SIGN-OFF -> Lock String Color auto-link
+        for r in range(lock_row + 1, min(ws.max_row + 1, lock_row + 10)):
+            for c in range(1, 9):
+                val = str(ws.cell(r, c).value or "").strip().lower()
+                if val == "color":
+                    # Check adjacent/next cell in approval sign-off block
+                    target_c = c + 1 if c + 1 <= 9 else c
+                    tr, tc = get_merge_anchor(ws, r, target_c)
+                    ws.cell(tr, tc).value = f"=E{lock_row}"
 
     out = io.BytesIO()
     wb.save(out)
@@ -412,7 +457,9 @@ if sku_file and tracker_file:
             "Delivery Factory", "Contact Person Name", "Contact Phone", "Email",
             "Carton No.", "Carton Number", "Carton",
         ]
-        st.json({k: get_col(mr, [k]) for k in preview_keys})
+        preview_data = {k: get_col(mr, [k]) for k in preview_keys}
+        preview_data["Hangtag String Color"] = resolve_string_color(preview_data.get("Brand", ""))
+        st.json(preview_data)
         st.caption(f"SKU Columns: {list(df_sku.columns)} | Matched SKU Rows: {len(sku_rows)}")
 
     pl_bytes = build_packing_list(sku_rows, mr)
