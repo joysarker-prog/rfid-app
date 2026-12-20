@@ -1,10 +1,17 @@
 import io
+import os
 import openpyxl
 import pandas as pd
 import streamlit as st
 
 st.set_page_config(page_title="RFID Template Generator", layout="wide")
 st.title("RFID Sticker & Packing List Generator")
+
+def find_template(filename):
+    for p in [os.path.join("templates", filename), filename]:
+        if os.path.exists(p):
+            return p
+    raise FileNotFoundError(f"Template not found: {filename}")
 
 sku_file = st.file_uploader("SKU明细.xlsx আপলোড করুন", type=["xlsx"])
 master_file = st.file_uploader("RFID_Project_Financial_and_Production_Tracker.xlsx আপলোড করুন", type=["xlsx"])
@@ -17,8 +24,7 @@ if sku_file and master_file:
     selected_order = st.selectbox("Order ID সিলেক্ট করুন", order_list)
     master_row = df_master[df_master["Order ID"].astype(str) == selected_order].iloc[0]
 
-    # Template 1
-    wb1 = openpyxl.load_workbook("templates/Quanity Sticker.xxx (Template-1).xlsx")
+    wb1 = openpyxl.load_workbook(find_template("Quanity Sticker.xxx (Template-1).xlsx"))
     ws1 = wb1["Sheet1"]
     if ws1.max_row > 1:
         ws1.delete_rows(2, ws1.max_row - 1)
@@ -34,8 +40,7 @@ if sku_file and master_file:
     wb1.save(out1)
     out1.seek(0)
 
-    # Template 2
-    wb2 = openpyxl.load_workbook("templates/PL_JS_MIWHWH705G-00-KT01  RF-HNG-26-177  (2057) (Template-2).xlsx")
+    wb2 = openpyxl.load_workbook(find_template("PL_JS_MIWHWH705G-00-KT01  RF-HNG-26-177  (2057) (Template-2).xlsx"))
     ws2 = wb2["Packing List"]
 
     ws2["C5"] = master_row.get("Client Name", "")
