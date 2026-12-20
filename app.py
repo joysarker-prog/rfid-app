@@ -78,6 +78,16 @@ def get_col(row: pd.Series, cols: list[str]) -> str:
             val = clean_val(row.get(idx_map[nk]))
             if val != "":
                 return val
+    # Substring fallback (useful for Carton / CTN columns)
+    for c in cols:
+        nk = norm_key(c)
+        if not nk:
+            continue
+        for k, col_name in idx_map.items():
+            if nk in k:
+                val = clean_val(row.get(col_name))
+                if val != "":
+                    return val
     return ""
 
 
@@ -200,19 +210,15 @@ def resolve_age_header(order_id: str, brand: str) -> str:
     oid = (order_id or "").strip().upper()
     b = (brand or "").strip().upper()
 
-    # MIXXO / MI prefix -> blank
     if oid.startswith("MI") or "MIXXO" in b:
         return ""
 
-    # SPAO / SP prefix -> check if 'K' appears in the style/type segment (e.g. SPK..., ...K...)
     if oid.startswith("SP") or "SPAO" in b:
         style_part = oid.split("-", 1)[0] if oid else ""
-        # Match standalone/segment 'K' indicator (e.g., SPK..., SP...K, -K-, KT vs K)
         if re.search(r"(?<![A-Z])K(?![A-Z])", style_part) or re.search(r"SP[A-Z]*K\d", style_part):
             return "Kids"
         return "Adult"
 
-    # Any other brand/order ID -> Adult
     return "Adult"
 
 
@@ -241,7 +247,7 @@ def load_tracker_df(file_obj) -> pd.DataFrame:
         keys_to_pull = [
             "Label Order", "PO Number", "BD Order no", "Brand",
             "Contact Phone", "Contact Person Name", "Delivery Factory",
-            "Delivery Address", "Email", "Carton No.", "Carton Number", "Carton",
+            "Delivery Address", "Email", "Carton No.", "Carton Number", "Carton", "CTN No.",
         ]
         for r in range(header_row + 1, ws_raw.max_row + 1):
             oid = clean_val(ws_raw.cell(r, order_col_idx).value)
@@ -249,7 +255,8 @@ def load_tracker_df(file_obj) -> pd.DataFrame:
                 continue
             row_dict = {}
             for key_name in keys_to_pull:
-                idx = col_map.get(norm_key(key_name))
+                nk = norm_key(key_name)
+                idx = col_map.get(nk) or next((ci for k, ci in col_map.items() if nk and nk in k), None)
                 if idx:
                     rv = ws_raw.cell(r, idx).value
                     if rv is not None:
@@ -263,7 +270,7 @@ def load_tracker_df(file_obj) -> pd.DataFrame:
                 oid = clean_val(row.get("Order ID"))
                 if oid in raw_lookup:
                     for k, v in raw_lookup[oid].items():
-                        if k in df.columns and v:
+                        if v:
                             df.at[i, k] = v
     return df
 
@@ -307,7 +314,7 @@ def load_sku_df(file_obj) -> pd.DataFrame:
     return df
 
 
-def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
+def build_packing_list(sku_rows: list[dict], mr: pd.Series, fallback_carton: str = "") -> bytes:
     tpl_path = find_template(TEMPLATE_2_NAME)
     wb = openpyxl.load_workbook(tpl_path)
     ws = wb["Packing List"] if "Packing List" in wb.sheetnames else wb.active
@@ -316,9 +323,11 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
     brand_val = get_col(mr, ["Brand", "Client Name"])
     order_id_val = get_col(mr, ["Order ID"])
     string_color = resolve_string_color(brand_val, order_id_val)
-    carton_tracker_val = get_col(mr, ["Carton No.", "Carton Number", "Carton No", "Carton"])
+    carton_tracker_val = (
+        get_col(mr, ["Carton No.", "Carton Number", "Carton No", "CTN No.", "Carton"])
+        or fallback_carton.strip()
+    )
 
-    # Top header Adult / Kids / blank based on Order ID & Brand
     age_header = resolve_age_header(order_id_val, brand_val)
     for r in range(1, 5):
         for c in range(1, 10):
@@ -367,160 +376,9 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
         else:
             ws.row_dimensions[r].height = 21
         item = sku_rows[idx] if idx < len(sku_rows) else {}
-        sku_carton = pick_sku_val(item, ["Carton No.", "Carton Number", "Carton"]) or carton_tracker_val
+        sku_carton = pick_sku_val(item, ["Carton No.", "Carton Number", "CTN", "Carton"]) or carton_tracker_val
         age_group_val = pick_sku_val(item, ["尺码 (混合)", "Age Group", "儿童年龄"])
 
         safe_set(ws, r, 1, idx + 1)
         safe_set(ws, r, 2, pick_sku_val(item, ["SKU", "SKU Code", "Item Code", "款号"]))
-        safe_set(ws, r, 3, pick_sku_val(item, ["颜色说明", "Colour", "Color", "颜色代码", "颜色"]))
-        safe_set(ws, r, 4, pick_sku_val(item, ["尺码 (文字)", "尺码代码", "尺码 (CM)", "尺码 (inch)", "Size", "尺码"]))
-        safe_set(ws, r, 5, age_group_val)
-        safe_set(ws, r, 6, pick_sku_val(item, ["SKU条形码", "国家条形码", "Barcode", "SKU Barcode", "条码"]))
-        qty_val = clean_int(pick_sku_val(item, ["RFID订单数量", "Qty (PCS)", "Quantity", "Qty", "数量"]))
-        safe_set(ws, r, 7, qty_val)
-        safe_set(ws, r, 8, sku_carton)
-        safe_set(ws, r, 9, pick_sku_val(item, ["Remarks"]))
-
-        h_cell = ws.cell(r, 8)
-        h_cell.fill = copy(white_fill)
-        h_cell.font = copy(normal_h_font)
-
-    # Total row + orange fill on H cell matching neighbors
-    ws.row_dimensions[total_row].height = 24
-    safe_set(ws, total_row, 1, "TOTAL QUANTITY (PCS)")
-    safe_set(ws, total_row, 7, f"=SUM(G{tpl_start}:G{last_item_row})")
-    if carton_tracker_val != "":
-        safe_set(ws, total_row, 8, "1 Carton" if carton_tracker_val.upper().startswith("S-") else carton_tracker_val)
-    h_tot = ws.cell(total_row, 8)
-    h_tot.fill = copy(orange_total_fill)
-    safe_set(ws, 3, 9, f"=G{total_row}")
-
-    lock_row = None
-    for r in range(total_row + 1, min(ws.max_row + 1, total_row + 10)):
-        row_texts = [str(ws.cell(r, c).value or "").strip().lower() for c in range(1, 9)]
-        if any("hangtag string" in t or "lock string" in t for t in row_texts):
-            lock_row = r
-            break
-    if lock_row is None:
-        lock_row = total_row + 4
-
-    if lock_row <= ws.max_row:
-        ws.row_dimensions[lock_row].height = 22
-        if string_color:
-            er, ec = get_merge_anchor(ws, lock_row, 5)
-            ws.cell(er, ec).value = string_color
-        g_ref = f"G{total_row}"
-        lock_formula = (
-            f"=IF({g_ref}<=0,0,"
-            f"IF({g_ref}<=1000,{g_ref}+50,"
-            f"IF({g_ref}<=3000,{g_ref}+150,"
-            f"IF({g_ref}<=5000,{g_ref}+200,"
-            f"IF({g_ref}<=10000,{g_ref}+250,{g_ref}+300)))))"
-        )
-        safe_set(ws, lock_row, 7, lock_formula)
-
-        for r in range(lock_row + 1, min(ws.max_row + 1, lock_row + 10)):
-            for c in range(1, 9):
-                val = str(ws.cell(r, c).value or "").strip().lower()
-                if val == "color":
-                    target_c = c + 1 if c + 1 <= 9 else c
-                    tr, tc = get_merge_anchor(ws, r, target_c)
-                    ws.cell(tr, tc).value = f"=E{lock_row}"
-
-    out = io.BytesIO()
-    wb.save(out)
-    return out.getvalue()
-
-
-def build_sticker(sku_rows: list[dict], mr: pd.Series) -> bytes:
-    tpl_path = find_template(TEMPLATE_1_NAME)
-    wb = openpyxl.load_workbook(tpl_path)
-    ws = wb.active
-    ws.sheet_view.view = "normal"
-
-    max_r = max(ws.max_row, len(sku_rows) + 1)
-    for r in range(2, max_r + 1):
-        for c in range(1, 5):
-            ws.cell(r, c).value = None
-
-    for idx, item in enumerate(sku_rows, start=2):
-        ws.row_dimensions[idx].height = 20
-        barcode = pick_sku_val(item, ["SKU条形码", "SKU Barcode", "国家条形码", "Barcode", "SKU", "条码", "款号"])
-        color = pick_sku_val(item, ["颜色说明", "Color", "Colour", "颜色代码", "颜色"])
-        size = pick_sku_val(item, ["尺码 (文字)", "尺码代码", "尺码 (CM)", "尺码 (inch)", "尺码 (混合)", "Size", "尺码"])
-        qty_val = clean_int(pick_sku_val(item, ["RFID订单数量", "Quantity", "Qty (PCS)", "Qty", "数量"]))
-        safe_set(ws, idx, 1, barcode)
-        safe_set(ws, idx, 2, color)
-        safe_set(ws, idx, 3, size)
-        safe_set(ws, idx, 4, qty_val)
-
-    out = io.BytesIO()
-    wb.save(out)
-    return out.getvalue()
-
-
-col1, col2 = st.columns(2)
-with col1:
-    sku_file = st.file_uploader("Upload SKU明细.xlsx", type=["xlsx"])
-with col2:
-    tracker_file = st.file_uploader("Upload RFID_Project_Financial_and_Production_Tracker.xlsx", type=["xlsx"])
-
-if sku_file and tracker_file:
-    df_sku = load_sku_df(sku_file)
-    df_master = load_tracker_df(tracker_file)
-
-    order_col = next((c for c in df_master.columns if norm_key(c) == "orderid"), None)
-    if not order_col:
-        st.error("Tracker ফাইলে 'Order ID' কলাম পাওয়া যায়নি।")
-        st.stop()
-
-    order_ids = [x for x in df_master[order_col].dropna().astype(str).map(str.strip).unique() if x]
-    selected_order = st.selectbox("Select Order ID", order_ids)
-    mr = df_master[df_master[order_col].astype(str).str.strip() == selected_order].iloc[0]
-
-    sku_order_col = next(
-        (c for c in df_sku.columns if norm_key(c) in ("orderid", "customerorderno", "po", "ponumber")),
-        None,
-    )
-    if sku_order_col:
-        matched_sku = df_sku[df_sku[sku_order_col].astype(str).str.strip() == selected_order]
-        sku_rows = matched_sku.to_dict("records")
-        if not sku_rows:
-            sku_rows = df_sku.to_dict("records")
-    else:
-        sku_rows = df_sku.to_dict("records")
-
-    with st.expander("Preview Mapped Tracker Row", expanded=True):
-        preview_keys = [
-            "Brand", "Label Order", "PO Number", "Order ID", "BD Order no",
-            "Delivery Factory", "Contact Person Name", "Contact Phone", "Email",
-            "Carton No.", "Carton Number", "Carton",
-        ]
-        preview_data = {k: get_col(mr, [k]) for k in preview_keys}
-        preview_data["Hangtag String Color"] = resolve_string_color(
-            preview_data.get("Brand", ""), preview_data.get("Order ID", "")
-        )
-        preview_data["Header Age Group"] = resolve_age_header(
-            preview_data.get("Order ID", ""), preview_data.get("Brand", "")
-        )
-        st.json(preview_data)
-        st.caption(f"SKU Columns: {list(df_sku.columns)} | Matched SKU Rows: {len(sku_rows)}")
-
-    pl_bytes = build_packing_list(sku_rows, mr)
-    st_bytes = build_sticker(sku_rows, mr)
-
-    d1, d2 = st.columns(2)
-    with d1:
-        st.download_button(
-            "Download Template-2 Packing List (.xlsx)",
-            data=pl_bytes,
-            file_name=f"PL_{selected_order}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
-    with d2:
-        st.download_button(
-            "Download Template-1 Sticker (.xlsx)",
-            data=st_bytes,
-            file_name=f"Sticker_{selected_order}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
+        safe_set(ws, r, 3,
