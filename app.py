@@ -214,7 +214,7 @@ def resolve_age_header(order_id: str, brand: str) -> str:
 
     if oid.startswith("SP") or "SPAO" in b:
         style_part = oid.split("-", 1)[0] if oid else ""
-        if re.search(r"(?<![A-Z])K(?![A-Z])", style_part) or re.search(r"SP[A-Z]*K\d", style_part):
+        if "K" in style_part:
             return "Kids"
         return "Adult"
 
@@ -397,7 +397,7 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series, fallback_carton: str
     safe_set(ws, total_row, 1, "TOTAL QUANTITY (PCS)")
     safe_set(ws, total_row, 7, f"=SUM(G{tpl_start}:G{last_item_row})")
     if carton_tracker_val != "":
-        safe_set(ws, total_row, 8, "1 Carton" if carton_tracker_val.upper().startswith("S-") else carton_tracker_val)
+        safe_set(ws, total_row, 8, "1 Carton")
     h_tot = ws.cell(total_row, 8)
     h_tot.fill = copy(orange_total_fill)
     safe_set(ws, 3, 9, f"=G{total_row}")
