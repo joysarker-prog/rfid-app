@@ -237,8 +237,9 @@ def load_sku_df(file_obj) -> pd.DataFrame:
     best_score = -1
     markers = {
         "sku", "skubarcode", "barcode", "color", "colour", "size",
-        "qty", "qty pcs", "quantity", "orderid", "po", "ponumber",
-        "颜色", "尺码", "数量", "条码", "款号",
+        "qty", "qtypcs", "quantity", "orderid", "po", "ponumber",
+        "颜色", "颜色说明", "颜色代码", "尺码", "尺码文字", "尺码代码",
+        "数量", "rfid订单数量", "条码", "sku条形码", "款号",
     }
     for h in range(0, 12):
         file_obj.seek(0)
@@ -298,11 +299,11 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
         item = sku_rows[idx] if idx < len(sku_rows) else {}
         safe_set(ws, r, 1, idx + 1)
         safe_set(ws, r, 2, pick_sku_val(item, ["SKU", "SKU Code", "Item Code", "款号"]))
-        safe_set(ws, r, 3, pick_sku_val(item, ["Colour", "Color", "颜色"]))
-        safe_set(ws, r, 4, pick_sku_val(item, ["Size", "尺码"]))
-        safe_set(ws, r, 5, pick_sku_val(item, ["Age Group"]))
-        safe_set(ws, r, 6, pick_sku_val(item, ["Barcode", "SKU Barcode", "条码"]))
-        qty_val = clean_int(pick_sku_val(item, ["Qty (PCS)", "Quantity", "Qty", "数量"]))
+        safe_set(ws, r, 3, pick_sku_val(item, ["颜色说明", "Colour", "Color", "颜色代码", "颜色"]))
+        safe_set(ws, r, 4, pick_sku_val(item, ["尺码 (文字)", "尺码代码", "尺码 (CM)", "尺码 (inch)", "尺码 (混合)", "Size", "尺码"]))
+        safe_set(ws, r, 5, pick_sku_val(item, ["Age Group", "儿童年龄"]))
+        safe_set(ws, r, 6, pick_sku_val(item, ["SKU条形码", "国家条形码", "Barcode", "SKU Barcode", "条码"]))
+        qty_val = clean_int(pick_sku_val(item, ["RFID订单数量", "Qty (PCS)", "Quantity", "Qty", "数量"]))
         safe_set(ws, r, 7, qty_val)
         safe_set(ws, r, 8, pick_sku_val(item, ["Carton No.", "Carton"]))
         safe_set(ws, r, 9, pick_sku_val(item, ["Remarks"]))
@@ -328,10 +329,10 @@ def build_sticker(sku_rows: list[dict], mr: pd.Series) -> bytes:
             ws.cell(r, c).value = None
 
     for idx, item in enumerate(sku_rows, start=2):
-        barcode = pick_sku_val(item, ["SKU Barcode", "Barcode", "SKU", "条码", "款号"])
-        color = pick_sku_val(item, ["Color", "Colour", "颜色"])
-        size = pick_sku_val(item, ["Size", "尺码"])
-        qty_val = clean_int(pick_sku_val(item, ["Quantity", "Qty (PCS)", "Qty", "数量"]))
+        barcode = pick_sku_val(item, ["SKU条形码", "SKU Barcode", "国家条形码", "Barcode", "SKU", "条码", "款号"])
+        color = pick_sku_val(item, ["颜色说明", "Color", "Colour", "颜色代码", "颜色"])
+        size = pick_sku_val(item, ["尺码 (文字)", "尺码代码", "尺码 (CM)", "尺码 (inch)", "尺码 (混合)", "Size", "尺码"])
+        qty_val = clean_int(pick_sku_val(item, ["RFID订单数量", "Quantity", "Qty (PCS)", "Qty", "数量"]))
         safe_set(ws, idx, 1, barcode)
         safe_set(ws, idx, 2, color)
         safe_set(ws, idx, 3, size)
