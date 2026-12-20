@@ -72,7 +72,6 @@ def shift_rows_with_merges(ws, start_row, end_row, delta, max_col=9):
     if delta == 0:
         return
 
-    # Capture values, styles, row heights, and merges in [start_row..end_row]
     rows_data = {}
     row_heights = {}
     for r in range(start_row, end_row + 1):
@@ -97,13 +96,10 @@ def shift_rows_with_merges(ws, start_row, end_row, delta, max_col=9):
             merges_to_move.append((mr.min_row, mr.min_col, mr.max_row, mr.max_col))
             ws.unmerge_cells(str(mr))
 
-    # Clear old range
     for r in range(start_row, end_row + 1):
         for c in range(1, max_col + 1):
-            cell = ws.cell(r, c)
-            cell.value = None
+            ws.cell(r, c).value = None
 
-    # Write shifted range
     for r in range(start_row, end_row + 1):
         nr = r + delta
         if nr < 1:
@@ -124,7 +120,9 @@ def shift_rows_with_merges(ws, start_row, end_row, delta, max_col=9):
     for min_r, min_c, max_r, max_c in merges_to_move:
         nr1, nr2 = min_r + delta, max_r + delta
         if nr1 >= 1 and nr2 >= 1:
-            ws.merge_cells(start_row=nr1, start_column=min_c, end_row=nr2, end_column=max_c)
+            ws.merge_cells(
+                start_row=nr1, start_column=min_c, end_row=nr2, end_column=max_c
+            )
 
 
 sku_file = st.file_uploader("SKU明细.xlsx আপলোড করুন", type=["xlsx"])
@@ -156,7 +154,7 @@ if sku_file and master_file:
         safe_set_cell(ws1, row_num, 1, get_col(r, ["SKU条形码"]))
         safe_set_cell(ws1, row_num, 2, get_col(r, ["颜色说明"]))
         safe_set_cell(
-            ws1, row_num, 3, get_col(r, ["尺码（文字）", "尺码(文字)", "尺码 (文字)"]))
+            ws1, row_num, 3, get_col(r, ["尺码（文字）", "尺码(文字)", "尺码 (文字)"])
         )
         safe_set_cell(ws1, row_num, 4, clean_int(get_col(r, ["RFID订单数量"])))
 
@@ -185,20 +183,17 @@ if sku_file and master_file:
     safe_set_cell(ws2, 17, 3, master_row.get("Contact"))
 
     start_row = 21
-    default_slots = 6  # Template rows 21..26
+    default_slots = 6
     n_sku = len(df_sku)
     delta = n_sku - default_slots
 
-    # Shift rows 27..max_row (TOTAL, ADDITIONAL ACCESSORY, APPROVAL) cleanly
     if delta != 0:
         shift_rows_with_merges(ws2, 27, ws2.max_row, delta, max_col=9)
 
-    # Clear template rows 21..26 values before writing
     for r in range(start_row, start_row + default_slots):
         for c in range(1, 10):
             safe_set_cell(ws2, r, c, None)
 
-    # Copy style from row 21 for extra rows if n_sku > default_slots
     for i in range(n_sku):
         curr = start_row + i
         if i >= default_slots:
@@ -210,38 +205,4 @@ if sku_file and master_file:
         safe_set_cell(
             ws2, curr, 2, get_col(r, ["SKU", "SKU编号", "SKU编码", "SKU号", "款号"])
         )
-        safe_set_cell(ws2, curr, 3, get_col(r, ["颜色说明"]))
-        safe_set_cell(
-            ws2, curr, 4, get_col(r, ["尺码（文字）", "尺码(文字)", "尺码 (文字)"])
-        )
-        safe_set_cell(ws2, curr, 5, "")
-        safe_set_cell(ws2, curr, 6, get_col(r, ["SKU条形码"]))
-        safe_set_cell(ws2, curr, 7, clean_int(get_col(r, ["RFID订单数量"])))
-
-    total_row = start_row + n_sku
-    safe_set_cell(ws2, total_row, 1, "TOTAL QUANTITY (PCS)")
-    if n_sku > 0:
-        safe_set_cell(ws2, total_row, 7, f"=SUM(G{start_row}:G{total_row - 1})")
-    else:
-        safe_set_cell(ws2, total_row, 7, 0)
-    safe_set_cell(ws2, total_row, 8, "1 Carton")
-    safe_set_cell(ws2, 3, 9, f"=G{total_row}")
-
-    # Fix formula reference for Hangtag String row if shifted
-    hangtag_row = 31 + delta
-    if ws2.cell(hangtag_row + 5, 6).value == "=E31":
-        ws2.cell(hangtag_row + 5, 6).value = f"=E{hangtag_row}"
-
-    out2 = io.BytesIO()
-    wb2.save(out2)
-    out2.seek(0)
-
-    c1, c2 = st.columns(2)
-    with c1:
-        st.download_button(
-            "Download Template-1 (.xlsx)", out1, f"Sticker_{selected_order}.xlsx"
-        )
-    with c2:
-        st.download_button(
-            "Download Template-2 (.xlsx)", out2, f"PL_{selected_order}.xlsx"
-        )
+        safe_set_cell(ws2,
