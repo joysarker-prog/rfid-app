@@ -121,9 +121,11 @@ def safe_set(ws, r: int, c: int, val) -> None:
         cell.value = val
 
 
-def copy_row_style(ws, src_row: int, dst_row: int, max_col: int = 9) -> None:
-    if ws.row_dimensions[src_row].height is not None:
-        ws.row_dimensions[dst_row].height = ws.row_dimensions[src_row].height
+def copy_row_style(ws, src_row: int, dst_row: int, max_col: int = 9, fixed_height: float | None = None) -> None:
+    if fixed_height is not None:
+        ws.row_dimensions[dst_row].height = fixed_height
+    elif ws.row_dimensions[src_row].height is not None:
+        ws.row_dimensions[dst_row].height = min(ws.row_dimensions[src_row].height, 28)
     for c in range(1, max_col + 1):
         s = ws.cell(src_row, c)
         d = ws.cell(dst_row, c)
@@ -201,7 +203,7 @@ def load_tracker_df(file_obj) -> pd.DataFrame:
         keys_to_pull = [
             "Label Order", "PO Number", "BD Order no", "Brand",
             "Contact Phone", "Contact Person Name", "Delivery Factory",
-            "Delivery Address", "Email",
+            "Delivery Address", "Email", "Carton No.", "Carton Number", "Carton",
         ]
         for r in range(header_row + 1, ws_raw.max_row + 1):
             oid = clean_val(ws_raw.cell(r, order_col_idx).value)
@@ -295,7 +297,9 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
     for idx in range(n_items):
         r = tpl_start + idx
         if idx > 0 and r <= last_item_row:
-            copy_row_style(ws, tpl_start, r, max_col=9)
+            copy_row_style(ws, tpl_start, r, max_col=9, fixed_height=21)
+        else:
+            ws.row_dimensions[r].height = 21
         item = sku_rows[idx] if idx < len(sku_rows) else {}
         safe_set(ws, r, 1, idx + 1)
         safe_set(ws, r, 2, pick_sku_val(item, ["SKU", "SKU Code", "Item Code", "款号"]))
@@ -308,9 +312,36 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
         safe_set(ws, r, 8, pick_sku_val(item, ["Carton No.", "Carton"]))
         safe_set(ws, r, 9, pick_sku_val(item, ["Remarks"]))
 
+    # Total row + Carton Number from Master Tracker
+    ws.row_dimensions[total_row].height = 24
     safe_set(ws, total_row, 1, "TOTAL QUANTITY (PCS)")
     safe_set(ws, total_row, 7, f"=SUM(G{tpl_start}:G{last_item_row})")
+    carton_val = get_col(mr, ["Carton No.", "Carton Number", "Carton No", "Carton"])
+    if carton_val != "":
+        safe_set(ws, total_row, 8, carton_val)
     safe_set(ws, 3, 9, f"=G{total_row}")
+
+    # ADDITIONAL ACCESSORY -> Lock String auto-sum formula by range
+    lock_row = total_row + 4
+    for r in range(total_row + 1, min(ws.max_row + 1, total_row + 8)):
+        cell_a = str(ws.cell(r, 1).value or "").strip().lower()
+        cell_b = str(ws.cell(r, 2).value or "").strip().lower()
+        if "lock" in cell_a or "lock" in cell_b:
+            lock_row = r
+            break
+    if lock_row <= ws.max_row:
+        ws.row_dimensions[lock_row].height = 22
+        if not ws.cell(lock_row, 2).value:
+            safe_set(ws, lock_row, 2, "Lock String")
+        g_ref = f"G{total_row}"
+        lock_formula = (
+            f"=IF({g_ref}<=0,0,"
+            f"IF({g_ref}<=1000,{g_ref}+100,"
+            f"IF({g_ref}<=3000,{g_ref}+200,"
+            f"IF({g_ref}<=5000,{g_ref}+250,"
+            f"IF({g_ref}<=10000,{g_ref}+300,{g_ref}+400)))))"
+        )
+        safe_set(ws, lock_row, 7, lock_formula)
 
     out = io.BytesIO()
     wb.save(out)
@@ -329,6 +360,7 @@ def build_sticker(sku_rows: list[dict], mr: pd.Series) -> bytes:
             ws.cell(r, c).value = None
 
     for idx, item in enumerate(sku_rows, start=2):
+        ws.row_dimensions[idx].height = 20
         barcode = pick_sku_val(item, ["SKU条形码", "SKU Barcode", "国家条形码", "Barcode", "SKU", "条码", "款号"])
         color = pick_sku_val(item, ["颜色说明", "Color", "Colour", "颜色代码", "颜色"])
         size = pick_sku_val(item, ["尺码 (文字)", "尺码代码", "尺码 (CM)", "尺码 (inch)", "尺码 (混合)", "Size", "尺码"])
@@ -378,6 +410,7 @@ if sku_file and tracker_file:
         preview_keys = [
             "Brand", "Label Order", "PO Number", "Order ID", "BD Order no",
             "Delivery Factory", "Contact Person Name", "Contact Phone", "Email",
+            "Carton No.", "Carton Number", "Carton",
         ]
         st.json({k: get_col(mr, [k]) for k in preview_keys})
         st.caption(f"SKU Columns: {list(df_sku.columns)} | Matched SKU Rows: {len(sku_rows)}")
