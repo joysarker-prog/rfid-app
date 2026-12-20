@@ -80,18 +80,4 @@ if sku_file and master_file:
         safe_set_cell(ws1, row_num, 1, get_col(r, ["SKU条形码"]))
         safe_set_cell(ws1, row_num, 2, get_col(r, ["颜色说明"]))
         safe_set_cell(ws1, row_num, 3, get_col(r, ["尺码（文字）", "尺码(文字)", "尺码 (文字)"]))
-        safe_set_cell(ws1, row_num, 4, clean_int(get_col(r, ["RFID订单数量"])))
-
-    out1 = io.BytesIO()
-    wb1.save(out1)
-    out1.seek(0)
-
-    # Template 2
-    wb2 = openpyxl.load_workbook(
-        find_template("PL_JS_MIWHWH705G-00-KT01  RF-HNG-26-177  (2057) (Template-2).xlsx")
-    )
-    ws2 = wb2["Packing List"]
-
-    safe_set_cell(ws2, 5, 3, master_row.get("Client Name"))
-    safe_set_cell(ws2, 8, 3, master_row.get("PO Number"))
-    safe_
+        safe_set_cell(ws1, row_num, 4, clean_int(get_col
