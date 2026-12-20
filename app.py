@@ -1,5 +1,6 @@
 import io
 import os
+from copy import copy
 import openpyxl
 import pandas as pd
 import streamlit as st
@@ -49,16 +50,81 @@ def get_col(row, candidates):
     return ""
 
 
+def copy_cell_style(src, dst):
+    if src.has_style:
+        dst.font = copy(src.font)
+        dst.fill = copy(src.fill)
+        dst.border = copy(src.border)
+        dst.alignment = copy(src.alignment)
+        dst.number_format = src.number_format
+
+
 def safe_set_cell(ws, row, col, value):
     val = clean_val(value)
-    for merged_range in ws.merged_cells.ranges:
-        if (
-            merged_range.min_row <= row <= merged_range.max_row
-            and merged_range.min_col <= col <= merged_range.max_col
-        ):
-            ws.cell(merged_range.min_row, merged_range.min_col).value = val
+    for mr in ws.merged_cells.ranges:
+        if mr.min_row <= row <= mr.max_row and mr.min_col <= col <= mr.max_col:
+            ws.cell(mr.min_row, mr.min_col).value = val
             return
     ws.cell(row, col).value = val
+
+
+def shift_rows_with_merges(ws, start_row, end_row, delta, max_col=9):
+    if delta == 0:
+        return
+
+    # Capture values, styles, row heights, and merges in [start_row..end_row]
+    rows_data = {}
+    row_heights = {}
+    for r in range(start_row, end_row + 1):
+        row_heights[r] = ws.row_dimensions[r].height
+        rows_data[r] = []
+        for c in range(1, max_col + 1):
+            cell = ws.cell(r, c)
+            rows_data[r].append(
+                {
+                    "value": cell.value,
+                    "font": copy(cell.font) if cell.has_style else None,
+                    "fill": copy(cell.fill) if cell.has_style else None,
+                    "border": copy(cell.border) if cell.has_style else None,
+                    "alignment": copy(cell.alignment) if cell.has_style else None,
+                    "number_format": cell.number_format,
+                }
+            )
+
+    merges_to_move = []
+    for mr in list(ws.merged_cells.ranges):
+        if mr.min_row >= start_row and mr.max_row <= end_row:
+            merges_to_move.append((mr.min_row, mr.min_col, mr.max_row, mr.max_col))
+            ws.unmerge_cells(str(mr))
+
+    # Clear old range
+    for r in range(start_row, end_row + 1):
+        for c in range(1, max_col + 1):
+            cell = ws.cell(r, c)
+            cell.value = None
+
+    # Write shifted range
+    for r in range(start_row, end_row + 1):
+        nr = r + delta
+        if nr < 1:
+            continue
+        if row_heights[r] is not None:
+            ws.row_dimensions[nr].height = row_heights[r]
+        for c in range(1, max_col + 1):
+            d = rows_data[r][c - 1]
+            cell = ws.cell(nr, c)
+            cell.value = d["value"]
+            if d["font"] is not None:
+                cell.font = d["font"]
+                cell.fill = d["fill"]
+                cell.border = d["border"]
+                cell.alignment = d["alignment"]
+                cell.number_format = d["number_format"]
+
+    for min_r, min_c, max_r, max_c in merges_to_move:
+        nr1, nr2 = min_r + delta, max_r + delta
+        if nr1 >= 1 and nr2 >= 1:
+            ws.merge_cells(start_row=nr1, start_column=min_c, end_row=nr2, end_column=max_c)
 
 
 sku_file = st.file_uploader("SKU明细.xlsx আপলোড করুন", type=["xlsx"])
@@ -90,7 +156,7 @@ if sku_file and master_file:
         safe_set_cell(ws1, row_num, 1, get_col(r, ["SKU条形码"]))
         safe_set_cell(ws1, row_num, 2, get_col(r, ["颜色说明"]))
         safe_set_cell(
-            ws1, row_num, 3, get_col(r, ["尺码（文字）", "尺码(文字)", "尺码 (文字)"])
+            ws1, row_num, 3, get_col(r, ["尺码（文字）", "尺码(文字)", "尺码 (文字)"]))
         )
         safe_set_cell(ws1, row_num, 4, clean_int(get_col(r, ["RFID订单数量"])))
 
@@ -103,6 +169,7 @@ if sku_file and master_file:
         find_template("PL_JS_MIWHWH705G-00-KT01  RF-HNG-26-177  (2057) (Template-2).xlsx")
     )
     ws2 = wb2["Packing List"]
+    ws2.sheet_view.view = "normal"
 
     safe_set_cell(ws2, 5, 3, master_row.get("Client Name"))
     safe_set_cell(ws2, 8, 3, master_row.get("PO Number"))
@@ -118,20 +185,27 @@ if sku_file and master_file:
     safe_set_cell(ws2, 17, 3, master_row.get("Contact"))
 
     start_row = 21
-    default_slots = 6
+    default_slots = 6  # Template rows 21..26
     n_sku = len(df_sku)
+    delta = n_sku - default_slots
 
-    if n_sku != default_slots:
-        shift = n_sku - default_slots
-        ws2.move_range(f"A27:I{ws2.max_row}", rows=shift, cols=0, translate=True)
+    # Shift rows 27..max_row (TOTAL, ADDITIONAL ACCESSORY, APPROVAL) cleanly
+    if delta != 0:
+        shift_rows_with_merges(ws2, 27, ws2.max_row, delta, max_col=9)
 
-    clear_end = max(start_row + n_sku, start_row + default_slots)
-    for r in range(start_row, clear_end):
+    # Clear template rows 21..26 values before writing
+    for r in range(start_row, start_row + default_slots):
         for c in range(1, 10):
             safe_set_cell(ws2, r, c, None)
 
-    for i, (_, r) in enumerate(df_sku.iterrows()):
+    # Copy style from row 21 for extra rows if n_sku > default_slots
+    for i in range(n_sku):
         curr = start_row + i
+        if i >= default_slots:
+            for c in range(1, 10):
+                copy_cell_style(ws2.cell(start_row, c), ws2.cell(curr, c))
+
+        r = df_sku.iloc[i]
         safe_set_cell(ws2, curr, 1, i + 1)
         safe_set_cell(
             ws2, curr, 2, get_col(r, ["SKU", "SKU编号", "SKU编码", "SKU号", "款号"])
@@ -140,6 +214,7 @@ if sku_file and master_file:
         safe_set_cell(
             ws2, curr, 4, get_col(r, ["尺码（文字）", "尺码(文字)", "尺码 (文字)"])
         )
+        safe_set_cell(ws2, curr, 5, "")
         safe_set_cell(ws2, curr, 6, get_col(r, ["SKU条形码"]))
         safe_set_cell(ws2, curr, 7, clean_int(get_col(r, ["RFID订单数量"])))
 
@@ -151,6 +226,11 @@ if sku_file and master_file:
         safe_set_cell(ws2, total_row, 7, 0)
     safe_set_cell(ws2, total_row, 8, "1 Carton")
     safe_set_cell(ws2, 3, 9, f"=G{total_row}")
+
+    # Fix formula reference for Hangtag String row if shifted
+    hangtag_row = 31 + delta
+    if ws2.cell(hangtag_row + 5, 6).value == "=E31":
+        ws2.cell(hangtag_row + 5, 6).value = f"=E{hangtag_row}"
 
     out2 = io.BytesIO()
     wb2.save(out2)
