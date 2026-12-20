@@ -249,20 +249,30 @@ def load_tracker_df(file_obj) -> pd.DataFrame:
 
 def load_sku_df(file_obj) -> pd.DataFrame:
     file_obj.seek(0)
-    xls = pd.ExcelFile(file_obj)
-    sheet = xls.sheet_names[0]
+    wb_tmp = openpyxl.load_workbook(file_obj, read_only=True, data_only=True)
+    sheet = wb_tmp.sheetnames[0]
+    ws_tmp = wb_tmp[sheet]
+    max_r = ws_tmp.max_row or 1
+    wb_tmp.close()
 
-    header_row = 0
-    best_score = -1
     markers = {
         "sku", "skubarcode", "barcode", "color", "colour", "size",
         "qty", "qtypcs", "quantity", "orderid", "po", "ponumber",
         "颜色", "颜色说明", "颜色代码", "尺码", "尺码文字", "尺码代码",
         "数量", "rfid订单数量", "条码", "sku条形码", "款号",
     }
-    for h in range(0, 12):
-        file_obj.seek(0)
-        tmp = pd.read_excel(file_obj, sheet_name=sheet, header=h, nrows=3, dtype=str)
+
+    header_row = 0
+    best_score = -1
+    limit = min(max_r, 12)
+    for h in range(0, limit):
+        try:
+            file_obj.seek(0)
+            tmp = pd.read_excel(file_obj, sheet_name=sheet, header=h, nrows=3, dtype=str)
+        except Exception:
+            break
+        if tmp.empty:
+            continue
         cols_norm = [norm_key(c) for c in tmp.columns if not str(c).startswith("Unnamed")]
         score = sum(1 for c in cols_norm if c in markers)
         if score > best_score:
@@ -338,12 +348,10 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
         safe_set(ws, r, 8, sku_carton)
         safe_set(ws, r, 9, pick_sku_val(item, ["Remarks"]))
 
-        # Make Carton No. column white & clean like neighbor cells
         h_cell = ws.cell(r, 8)
         h_cell.fill = copy(white_fill)
         h_cell.font = copy(normal_h_font)
 
-    # Total row + Carton summary
     ws.row_dimensions[total_row].height = 24
     safe_set(ws, total_row, 1, "TOTAL QUANTITY (PCS)")
     safe_set(ws, total_row, 7, f"=SUM(G{tpl_start}:G{last_item_row})")
@@ -353,7 +361,6 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
     h_tot.fill = copy(white_fill)
     safe_set(ws, 3, 9, f"=G{total_row}")
 
-    # ADDITIONAL ACCESSORY -> Hangtag String Color + Lock String auto-sum
     lock_row = None
     for r in range(total_row + 1, min(ws.max_row + 1, total_row + 10)):
         row_texts = [str(ws.cell(r, c).value or "").strip().lower() for c in range(1, 9)]
@@ -378,12 +385,10 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
         )
         safe_set(ws, lock_row, 7, lock_formula)
 
-        # APPROVAL & SIGN-OFF -> Lock String Color auto-link
         for r in range(lock_row + 1, min(ws.max_row + 1, lock_row + 10)):
             for c in range(1, 9):
                 val = str(ws.cell(r, c).value or "").strip().lower()
                 if val == "color":
-                    # Check adjacent/next cell in approval sign-off block
                     target_c = c + 1 if c + 1 <= 9 else c
                     tr, tc = get_merge_anchor(ws, r, target_c)
                     ws.cell(tr, tc).value = f"=E{lock_row}"
@@ -447,7 +452,7 @@ if sku_file and tracker_file:
         matched_sku = df_sku[df_sku[sku_order_col].astype(str).str.strip() == selected_order]
         sku_rows = matched_sku.to_dict("records")
         if not sku_rows:
-            st.warning(f"SKU ফাইলে '{selected_order}'-এর কোনো রো পাওয়া যায়নি; Sticker/Table ফাঁকা রাখা হয়েছে।")
+            sku_rows = df_sku.to_dict("records")
     else:
         sku_rows = df_sku.to_dict("records")
 
