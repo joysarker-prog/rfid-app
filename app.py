@@ -186,13 +186,34 @@ def shift_rows_with_merges(ws, start_row: int, delta: int, max_col: int = 9) -> 
         )
 
 
-def resolve_string_color(brand: str) -> str:
+def resolve_string_color(brand: str, order_id: str = "") -> str:
     b = (brand or "").strip().upper()
-    if "SPAO" in b:
+    oid = (order_id or "").strip().upper()
+    if "SPAO" in b or oid.startswith("SP"):
         return "White"
-    if "MIXXO" in b:
+    if "MIXXO" in b or oid.startswith("MI"):
         return "Black"
     return ""
+
+
+def resolve_age_header(order_id: str, brand: str) -> str:
+    oid = (order_id or "").strip().upper()
+    b = (brand or "").strip().upper()
+
+    # MIXXO / MI prefix -> blank
+    if oid.startswith("MI") or "MIXXO" in b:
+        return ""
+
+    # SPAO / SP prefix -> check if 'K' appears in the style/type segment (e.g. SPK..., ...K...)
+    if oid.startswith("SP") or "SPAO" in b:
+        style_part = oid.split("-", 1)[0] if oid else ""
+        # Match standalone/segment 'K' indicator (e.g., SPK..., SP...K, -K-, KT vs K)
+        if re.search(r"(?<![A-Z])K(?![A-Z])", style_part) or re.search(r"SP[A-Z]*K\d", style_part):
+            return "Kids"
+        return "Adult"
+
+    # Any other brand/order ID -> Adult
+    return "Adult"
 
 
 def load_tracker_df(file_obj) -> pd.DataFrame:
@@ -258,7 +279,7 @@ def load_sku_df(file_obj) -> pd.DataFrame:
     markers = {
         "sku", "skubarcode", "barcode", "color", "colour", "size",
         "qty", "qtypcs", "quantity", "orderid", "po", "ponumber",
-        "颜色", "颜色说明", "颜色代码", "尺码", "尺码文字", "尺码代码",
+        "颜色", "颜色说明", "颜色代码", "尺码", "尺码文字", "尺码代码", "尺码混合",
         "数量", "rfid订单数量", "条码", "sku条形码", "款号",
     }
 
@@ -293,8 +314,18 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
     ws.sheet_view.view = "normal"
 
     brand_val = get_col(mr, ["Brand", "Client Name"])
-    string_color = resolve_string_color(brand_val)
+    order_id_val = get_col(mr, ["Order ID"])
+    string_color = resolve_string_color(brand_val, order_id_val)
     carton_tracker_val = get_col(mr, ["Carton No.", "Carton Number", "Carton No", "Carton"])
+
+    # Top header Adult / Kids / blank based on Order ID & Brand
+    age_header = resolve_age_header(order_id_val, brand_val)
+    for r in range(1, 5):
+        for c in range(1, 10):
+            txt = str(ws.cell(r, c).value or "").strip().lower()
+            if txt in ("adult", "kids", "kid"):
+                ar, ac = get_merge_anchor(ws, r, c)
+                ws.cell(ar, ac).value = age_header
 
     field_map = [
         (5, ["Brand", "Client Name"]),
@@ -326,6 +357,7 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
     last_item_row = tpl_start + n_items - 1
 
     white_fill = PatternFill(fill_type="solid", start_color="FFFFFF", end_color="FFFFFF")
+    orange_total_fill = PatternFill(fill_type="solid", start_color="FCE4D6", end_color="FCE4D6")
     normal_h_font = Font(name="Calibri", size=11, bold=False, italic=False)
 
     for idx in range(n_items):
@@ -336,12 +368,13 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
             ws.row_dimensions[r].height = 21
         item = sku_rows[idx] if idx < len(sku_rows) else {}
         sku_carton = pick_sku_val(item, ["Carton No.", "Carton Number", "Carton"]) or carton_tracker_val
+        age_group_val = pick_sku_val(item, ["尺码 (混合)", "Age Group", "儿童年龄"])
 
         safe_set(ws, r, 1, idx + 1)
         safe_set(ws, r, 2, pick_sku_val(item, ["SKU", "SKU Code", "Item Code", "款号"]))
         safe_set(ws, r, 3, pick_sku_val(item, ["颜色说明", "Colour", "Color", "颜色代码", "颜色"]))
-        safe_set(ws, r, 4, pick_sku_val(item, ["尺码 (文字)", "尺码代码", "尺码 (CM)", "尺码 (inch)", "尺码 (混合)", "Size", "尺码"]))
-        safe_set(ws, r, 5, pick_sku_val(item, ["Age Group", "儿童年龄"]))
+        safe_set(ws, r, 4, pick_sku_val(item, ["尺码 (文字)", "尺码代码", "尺码 (CM)", "尺码 (inch)", "Size", "尺码"]))
+        safe_set(ws, r, 5, age_group_val)
         safe_set(ws, r, 6, pick_sku_val(item, ["SKU条形码", "国家条形码", "Barcode", "SKU Barcode", "条码"]))
         qty_val = clean_int(pick_sku_val(item, ["RFID订单数量", "Qty (PCS)", "Quantity", "Qty", "数量"]))
         safe_set(ws, r, 7, qty_val)
@@ -352,13 +385,14 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
         h_cell.fill = copy(white_fill)
         h_cell.font = copy(normal_h_font)
 
+    # Total row + orange fill on H cell matching neighbors
     ws.row_dimensions[total_row].height = 24
     safe_set(ws, total_row, 1, "TOTAL QUANTITY (PCS)")
     safe_set(ws, total_row, 7, f"=SUM(G{tpl_start}:G{last_item_row})")
     if carton_tracker_val != "":
         safe_set(ws, total_row, 8, "1 Carton" if carton_tracker_val.upper().startswith("S-") else carton_tracker_val)
     h_tot = ws.cell(total_row, 8)
-    h_tot.fill = copy(white_fill)
+    h_tot.fill = copy(orange_total_fill)
     safe_set(ws, 3, 9, f"=G{total_row}")
 
     lock_row = None
@@ -463,7 +497,12 @@ if sku_file and tracker_file:
             "Carton No.", "Carton Number", "Carton",
         ]
         preview_data = {k: get_col(mr, [k]) for k in preview_keys}
-        preview_data["Hangtag String Color"] = resolve_string_color(preview_data.get("Brand", ""))
+        preview_data["Hangtag String Color"] = resolve_string_color(
+            preview_data.get("Brand", ""), preview_data.get("Order ID", "")
+        )
+        preview_data["Header Age Group"] = resolve_age_header(
+            preview_data.get("Order ID", ""), preview_data.get("Brand", "")
+        )
         st.json(preview_data)
         st.caption(f"SKU Columns: {list(df_sku.columns)} | Matched SKU Rows: {len(sku_rows)}")
 
