@@ -18,7 +18,6 @@ def find_template(name: str) -> str:
     for p in [os.path.join("templates", name), name]:
         if os.path.exists(p):
             return p
-    # Fallback: match by Template-1 / Template-2 in root or templates
     tag = "Template-1" if "Template-1" in name else "Template-2"
     for folder in [".", "templates"]:
         if os.path.isdir(folder):
@@ -75,6 +74,20 @@ def get_col(row: pd.Series, cols: list[str]) -> str:
     return ""
 
 
+def pick_sku_val(item: dict, candidates: list[str]) -> str:
+    norm_item = {norm_key(k): v for k, v in item.items()}
+    for cand in candidates:
+        nk = norm_key(cand)
+        if nk in norm_item and clean_val(norm_item[nk]) != "":
+            return clean_val(norm_item[nk])
+    for cand in candidates:
+        nk = norm_key(cand)
+        for k, v in norm_item.items():
+            if nk and nk in k and clean_val(v) != "":
+                return clean_val(v)
+    return ""
+
+
 def is_merged_secondary(ws, r: int, c: int) -> bool:
     for rng in ws.merged_cells.ranges:
         if rng.min_row <= r <= rng.max_row and rng.min_col <= c <= rng.max_col:
@@ -89,7 +102,6 @@ def safe_set(ws, r: int, c: int, val) -> None:
     if isinstance(val, str) and val.startswith("="):
         cell.value = val
         return
-    # Keep long 15+ digit IDs as text so Excel/openpyxl never truncates precision
     if isinstance(val, str) and re.fullmatch(r"\d{15,}", val):
         cell.value = val
         cell.number_format = "@"
@@ -115,8 +127,6 @@ def shift_rows_with_merges(ws, start_row: int, delta: int, max_col: int = 9) -> 
     if delta == 0:
         return
     max_row = ws.max_row
-
-    # Collect merges at or below start_row
     affected_merges = []
     for rng in list(ws.merged_cells.ranges):
         if rng.min_row >= start_row:
@@ -162,7 +172,6 @@ def load_tracker_df(file_obj) -> pd.DataFrame:
     df = pd.read_excel(file_obj, sheet_name=sheet, header=4, dtype=str)
     df.columns = [str(c).strip() for c in df.columns]
 
-    # Also read exact raw strings via openpyxl for 15+ digit IDs if needed
     file_obj.seek(0)
     wb_raw = openpyxl.load_workbook(file_obj, data_only=True)
     ws_raw = wb_raw[sheet] if sheet in wb_raw.sheetnames else wb_raw.active
@@ -176,17 +185,24 @@ def load_tracker_df(file_obj) -> pd.DataFrame:
     order_col_idx = col_map.get(norm_key("Order ID"))
     if order_col_idx:
         raw_lookup = {}
+        keys_to_pull = [
+            "Label Order", "PO Number", "BD Order no", "Brand",
+            "Contact Phone", "Contact Person Name", "Delivery Factory",
+            "Delivery Address", "Email",
+        ]
         for r in range(header_row + 1, ws_raw.max_row + 1):
             oid = clean_val(ws_raw.cell(r, order_col_idx).value)
             if not oid:
                 continue
             row_dict = {}
-            for key_name in ["Label Order", "PO Number", "BD Order no", "Brand", "Contact Phone", "Contact Person Name", "Delivery Factory", "Delivery Address", "Email"]:
+            for key_name in keys_to_pull:
                 idx = col_map.get(norm_key(key_name))
                 if idx:
                     rv = ws_raw.cell(r, idx).value
                     if rv is not None:
-                        row_dict[key_name] = str(int(rv)) if isinstance(rv, float) and rv.is_integer() else str(rv).strip()
+                        row_dict[key_name] = (
+                            str(int(rv)) if isinstance(rv, float) and rv.is_integer() else str(rv).strip()
+                        )
             raw_lookup[oid] = row_dict
 
         if "Order ID" in df.columns:
@@ -214,7 +230,6 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
     ws = wb["Packing List"] if "Packing List" in wb.sheetnames else wb.active
     ws.sheet_view.view = "normal"
 
-    # Header mapping (Column C = 3)
     field_map = [
         (5, ["Brand", "Client Name"]),
         (6, ["Label Order"]),
@@ -232,10 +247,9 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
         if val != "":
             safe_set(ws, r_idx, 3, val)
 
-    # Template table originally has rows 21..26 (6 rows), total row at 27
     tpl_start = 21
     tpl_total_row = 27
-    tpl_capacity = tpl_total_row - tpl_start  # 6
+    tpl_capacity = tpl_total_row - tpl_start
     n_items = max(1, len(sku_rows))
     delta = n_items - tpl_capacity
 
@@ -251,14 +265,15 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
             copy_row_style(ws, tpl_start, r, max_col=9)
         item = sku_rows[idx] if idx < len(sku_rows) else {}
         safe_set(ws, r, 1, idx + 1)
-        safe_set(ws, r, 2, get_col(pd.Series(item), ["SKU", "SKU Code", "Item Code"]))
-        safe_set(ws, r, 3, get_col(pd.Series(item), ["Colour", "Color"]))
-        safe_set(ws, r, 4, get_col(pd.Series(item), ["Size"]))
-        safe_set(ws, r, 5, get_col(pd.Series(item), ["Age Group"]))
-        safe_set(ws, r, 6, get_col(pd.Series(item), ["Barcode"]))
-        safe_set(ws, r, 7, clean_int(get_col(pd.Series(item), ["Qty (PCS)", "Qty", "Quantity"])))
-        safe_set(ws, r, 8, get_col(pd.Series(item), ["Carton No.", "Carton"]))
-        safe_set(ws, r, 9, get_col(pd.Series(item), ["Remarks"]))
+        safe_set(ws, r, 2, pick_sku_val(item, ["SKU", "SKU Code", "Item Code"]))
+        safe_set(ws, r, 3, pick_sku_val(item, ["Colour", "Color"]))
+        safe_set(ws, r, 4, pick_sku_val(item, ["Size"]))
+        safe_set(ws, r, 5, pick_sku_val(item, ["Age Group"]))
+        safe_set(ws, r, 6, pick_sku_val(item, ["Barcode", "SKU Barcode"]))
+        qty_val = pick_sku_val(item, ["Qty (PCS)", "Quantity", "Qty"])
+        safe_set(ws, r, 7, clean_int(qty_val) if qty_val != "" else None)
+        safe_set(ws, r, 8, pick_sku_val(item, ["Carton No.", "Carton"]))
+        safe_set(ws, r, 9, pick_sku_val(item, ["Remarks"]))
 
     safe_set(ws, total_row, 1, "TOTAL QUANTITY (PCS)")
     safe_set(ws, total_row, 7, f"=SUM(G{tpl_start}:G{last_item_row})")
@@ -275,20 +290,20 @@ def build_sticker(sku_rows: list[dict], mr: pd.Series) -> bytes:
     ws = wb.active
     ws.sheet_view.view = "normal"
 
-    # Populate first/available rows if matching columns exist
-    order_id = get_col(mr, ["Order ID"])
-    brand = get_col(mr, ["Brand", "Client Name"])
-    po_no = get_col(mr, ["PO Number"])
-    if order_id:
-        for r in range(1, min(ws.max_row + 1, 20)):
-            for c in range(1, min(ws.max_column + 1, 10)):
-                v = str(ws.cell(r, c).value or "")
-                if "Order ID" in v and c + 1 <= ws.max_column:
-                    safe_set(ws, r, c + 1, order_id)
-                if "Brand" in v and c + 1 <= ws.max_column and brand:
-                    safe_set(ws, r, c + 1, brand)
-                if "PO" in v and c + 1 <= ws.max_column and po_no:
-                    safe_set(ws, r, c + 1, po_no)
+    max_r = max(ws.max_row, len(sku_rows) + 1)
+    for r in range(2, max_r + 1):
+        for c in range(1, 5):
+            ws.cell(r, c).value = None
+
+    for idx, item in enumerate(sku_rows, start=2):
+        barcode = pick_sku_val(item, ["SKU Barcode", "Barcode", "SKU"])
+        color = pick_sku_val(item, ["Color", "Colour"])
+        size = pick_sku_val(item, ["Size"])
+        qty_raw = pick_sku_val(item, ["Quantity", "Qty (PCS)", "Qty"])
+        safe_set(ws, idx, 1, barcode)
+        safe_set(ws, idx, 2, color)
+        safe_set(ws, idx, 3, size)
+        safe_set(ws, idx, 4, clean_int(qty_raw) if qty_raw != "" else None)
 
     out = io.BytesIO()
     wb.save(out)
@@ -312,19 +327,27 @@ if sku_file and tracker_file:
 
     order_ids = [x for x in df_master[order_col].dropna().astype(str).map(str.strip).unique() if x]
     selected_order = st.selectbox("Select Order ID", order_ids)
-
     mr = df_master[df_master[order_col].astype(str).str.strip() == selected_order].iloc[0]
 
-    sku_order_col = next((c for c in df_sku.columns if norm_key(c) in ("orderid", "customerorderno", "po")), None)
+    sku_order_col = next(
+        (c for c in df_sku.columns if norm_key(c) in ("orderid", "customerorderno", "po", "ponumber")),
+        None,
+    )
     if sku_order_col:
         matched_sku = df_sku[df_sku[sku_order_col].astype(str).str.strip() == selected_order]
-        sku_rows = matched_sku.to_dict("records") if len(matched_sku) else df_sku.to_dict("records")
+        sku_rows = matched_sku.to_dict("records")
+        if not sku_rows:
+            st.warning(f"SKU ফাইলে '{selected_order}'-এর কোনো রো পাওয়া যায়নি; Sticker/Table ফাঁকা রাখা হয়েছে।")
     else:
         sku_rows = df_sku.to_dict("records")
 
     with st.expander("Preview Mapped Tracker Row", expanded=True):
-        preview_keys = ["Brand", "Label Order", "PO Number", "Order ID", "BD Order no", "Delivery Factory", "Contact Person Name", "Contact Phone", "Email"]
+        preview_keys = [
+            "Brand", "Label Order", "PO Number", "Order ID", "BD Order no",
+            "Delivery Factory", "Contact Person Name", "Contact Phone", "Email",
+        ]
         st.json({k: get_col(mr, [k]) for k in preview_keys})
+        st.caption(f"SKU Columns: {list(df_sku.columns)} | Matched SKU Rows: {len(sku_rows)}")
 
     pl_bytes = build_packing_list(sku_rows, mr)
     st_bytes = build_sticker(sku_rows, mr)
