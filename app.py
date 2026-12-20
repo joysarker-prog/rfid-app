@@ -15,11 +15,11 @@ TRACKER_SHEET_NAME = "RFID Order & Production Tracker"
 
 
 def find_template(name: str) -> str:
-    for p in [os.path.join("templates", name), name]:
+    for p in (os.path.join("templates", name), name):
         if os.path.exists(p):
             return p
     tag = "Template-1" if "Template-1" in name else "Template-2"
-    for folder in [".", "templates"]:
+    for folder in (".", "templates"):
         if os.path.isdir(folder):
             for fn in os.listdir(folder):
                 if fn.endswith(".xlsx") and tag in fn:
@@ -29,7 +29,10 @@ def find_template(name: str) -> str:
 
 def clean_val(v) -> str:
     if isinstance(v, (pd.Series, list, tuple)):
-        v = v.iloc[0] if isinstance(v, pd.Series) and len(v) else (v[0] if len(v) else "")
+        if isinstance(v, pd.Series):
+            v = v.iloc[0] if len(v) else ""
+        else:
+            v = v[0] if len(v) else ""
     if v is None:
         return ""
     try:
@@ -41,22 +44,25 @@ def clean_val(v) -> str:
         return str(int(v))
     if isinstance(v, (dict, set)):
         return str(v)
-    return str(v).strip()
+    s = str(v).strip()
+    return "" if s.lower() == "nan" else s
 
 
-def clean_int(v) -> int:
+def clean_int(v):
     s = clean_val(v)
     if not s:
-        return 0
+        return None
     s_num = re.sub(r"[^0-9.-]", "", s)
+    if not s_num or s_num in ("-", ".", "-."):
+        return None
     try:
         return int(float(s_num))
     except Exception:
-        return 0
+        return None
 
 
 def norm_key(k: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", str(k).lower())
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", str(k).lower())
 
 
 def get_col(row: pd.Series, cols: list[str]) -> str:
@@ -75,16 +81,22 @@ def get_col(row: pd.Series, cols: list[str]) -> str:
 
 
 def pick_sku_val(item: dict, candidates: list[str]) -> str:
-    norm_item = {norm_key(k): v for k, v in item.items()}
+    norm_items = [(norm_key(k), clean_val(v)) for k, v in item.items()]
+    norm_items = [(k, v) for k, v in norm_items if k and not k.startswith("unnamed") and v != ""]
+
     for cand in candidates:
         nk = norm_key(cand)
-        if nk in norm_item and clean_val(norm_item[nk]) != "":
-            return clean_val(norm_item[nk])
+        for k, v in norm_items:
+            if k == nk:
+                return v
+
     for cand in candidates:
         nk = norm_key(cand)
-        for k, v in norm_item.items():
-            if nk and nk in k and clean_val(v) != "":
-                return clean_val(v)
+        if not nk:
+            continue
+        for k, v in norm_items:
+            if nk in k:
+                return v
     return ""
 
 
@@ -168,6 +180,7 @@ def load_tracker_df(file_obj) -> pd.DataFrame:
     file_obj.seek(0)
     xls = pd.ExcelFile(file_obj)
     sheet = TRACKER_SHEET_NAME if TRACKER_SHEET_NAME in xls.sheet_names else xls.sheet_names[0]
+
     file_obj.seek(0)
     df = pd.read_excel(file_obj, sheet_name=sheet, header=4, dtype=str)
     df.columns = [str(c).strip() for c in df.columns]
@@ -218,8 +231,27 @@ def load_tracker_df(file_obj) -> pd.DataFrame:
 def load_sku_df(file_obj) -> pd.DataFrame:
     file_obj.seek(0)
     xls = pd.ExcelFile(file_obj)
+    sheet = xls.sheet_names[0]
+
+    header_row = 0
+    best_score = -1
+    markers = {
+        "sku", "skubarcode", "barcode", "color", "colour", "size",
+        "qty", "qty pcs", "quantity", "orderid", "po", "ponumber",
+        "颜色", "尺码", "数量", "条码", "款号",
+    }
+    for h in range(0, 12):
+        file_obj.seek(0)
+        tmp = pd.read_excel(file_obj, sheet_name=sheet, header=h, nrows=3, dtype=str)
+        cols_norm = [norm_key(c) for c in tmp.columns if not str(c).startswith("Unnamed")]
+        score = sum(1 for c in cols_norm if c in markers)
+        if score > best_score:
+            best_score = score
+            header_row = h
+
     file_obj.seek(0)
-    df = pd.read_excel(file_obj, sheet_name=xls.sheet_names[0], dtype=str)
+    df = pd.read_excel(file_obj, sheet_name=sheet, header=header_row, dtype=str)
+    df = df.dropna(how="all")
     df.columns = [str(c).strip() for c in df.columns]
     return df
 
@@ -265,13 +297,13 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series) -> bytes:
             copy_row_style(ws, tpl_start, r, max_col=9)
         item = sku_rows[idx] if idx < len(sku_rows) else {}
         safe_set(ws, r, 1, idx + 1)
-        safe_set(ws, r, 2, pick_sku_val(item, ["SKU", "SKU Code", "Item Code"]))
-        safe_set(ws, r, 3, pick_sku_val(item, ["Colour", "Color"]))
-        safe_set(ws, r, 4, pick_sku_val(item, ["Size"]))
+        safe_set(ws, r, 2, pick_sku_val(item, ["SKU", "SKU Code", "Item Code", "款号"]))
+        safe_set(ws, r, 3, pick_sku_val(item, ["Colour", "Color", "颜色"]))
+        safe_set(ws, r, 4, pick_sku_val(item, ["Size", "尺码"]))
         safe_set(ws, r, 5, pick_sku_val(item, ["Age Group"]))
-        safe_set(ws, r, 6, pick_sku_val(item, ["Barcode", "SKU Barcode"]))
-        qty_val = pick_sku_val(item, ["Qty (PCS)", "Quantity", "Qty"])
-        safe_set(ws, r, 7, clean_int(qty_val) if qty_val != "" else None)
+        safe_set(ws, r, 6, pick_sku_val(item, ["Barcode", "SKU Barcode", "条码"]))
+        qty_val = clean_int(pick_sku_val(item, ["Qty (PCS)", "Quantity", "Qty", "数量"]))
+        safe_set(ws, r, 7, qty_val)
         safe_set(ws, r, 8, pick_sku_val(item, ["Carton No.", "Carton"]))
         safe_set(ws, r, 9, pick_sku_val(item, ["Remarks"]))
 
@@ -296,14 +328,14 @@ def build_sticker(sku_rows: list[dict], mr: pd.Series) -> bytes:
             ws.cell(r, c).value = None
 
     for idx, item in enumerate(sku_rows, start=2):
-        barcode = pick_sku_val(item, ["SKU Barcode", "Barcode", "SKU"])
-        color = pick_sku_val(item, ["Color", "Colour"])
-        size = pick_sku_val(item, ["Size"])
-        qty_raw = pick_sku_val(item, ["Quantity", "Qty (PCS)", "Qty"])
+        barcode = pick_sku_val(item, ["SKU Barcode", "Barcode", "SKU", "条码", "款号"])
+        color = pick_sku_val(item, ["Color", "Colour", "颜色"])
+        size = pick_sku_val(item, ["Size", "尺码"])
+        qty_val = clean_int(pick_sku_val(item, ["Quantity", "Qty (PCS)", "Qty", "数量"]))
         safe_set(ws, idx, 1, barcode)
         safe_set(ws, idx, 2, color)
         safe_set(ws, idx, 3, size)
-        safe_set(ws, idx, 4, clean_int(qty_raw) if qty_raw != "" else None)
+        safe_set(ws, idx, 4, qty_val)
 
     out = io.BytesIO()
     wb.save(out)
