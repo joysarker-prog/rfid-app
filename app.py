@@ -13,6 +13,26 @@ def find_template(filename):
             return p
     raise FileNotFoundError(f"Template not found: {filename}")
 
+def clean_val(val):
+    if val is None or (isinstance(val, float) and pd.isna(val)) or pd.isna(val):
+        return ""
+    return val
+
+def clean_int(val):
+    v = clean_val(val)
+    if v == "":
+        return 0
+    try:
+        return int(float(v))
+    except Exception:
+        return 0
+
+def get_col(row, candidates):
+    for col in candidates:
+        if col in row.index:
+            return row.get(col)
+    return ""
+
 sku_file = st.file_uploader("SKU明细.xlsx আপলোড করুন", type=["xlsx"])
 master_file = st.file_uploader("RFID_Project_Financial_and_Production_Tracker.xlsx আপলোড করুন", type=["xlsx"])
 
@@ -24,6 +44,7 @@ if sku_file and master_file:
     selected_order = st.selectbox("Order ID সিলেক্ট করুন", order_list)
     master_row = df_master[df_master["Order ID"].astype(str) == selected_order].iloc[0]
 
+    # Template 1
     wb1 = openpyxl.load_workbook(find_template("Quanity Sticker.xxx (Template-1).xlsx"))
     ws1 = wb1["Sheet1"]
     if ws1.max_row > 1:
@@ -31,28 +52,29 @@ if sku_file and master_file:
 
     for idx, r in df_sku.iterrows():
         row_num = idx + 2
-        ws1.cell(row_num, 1, r.get("SKU条形码"))
-        ws1.cell(row_num, 2, r.get("颜色说明"))
-        ws1.cell(row_num, 3, r.get("尺码（文字）"))
-        ws1.cell(row_num, 4, int(float(r.get("RFID订单数量", 0) or 0)))
+        ws1.cell(row_num, 1, clean_val(get_col(r, ["SKU条形码", "SKU条形码 "])))
+        ws1.cell(row_num, 2, clean_val(get_col(r, ["颜色说明", "颜色说明 "])))
+        ws1.cell(row_num, 3, clean_val(get_col(r, ["尺码（文字）", "尺码 (文字) ", "尺码(文字)"])))
+        ws1.cell(row_num, 4, clean_int(get_col(r, ["RFID订单数量", "RFID订单数量 "])))
 
     out1 = io.BytesIO()
     wb1.save(out1)
     out1.seek(0)
 
+    # Template 2
     wb2 = openpyxl.load_workbook(find_template("PL_JS_MIWHWH705G-00-KT01  RF-HNG-26-177  (2057) (Template-2).xlsx"))
     ws2 = wb2["Packing List"]
 
-    ws2["C5"] = master_row.get("Client Name", "")
-    ws2["C8"] = master_row.get("PO Number", "")
-    ws2["C9"] = master_row.get("Order ID", "")
-    ws2["C10"] = master_row.get("BD Order no", "")
-    ws2["H9"] = f"RFID {master_row.get('RFID Tag Type / Model', '')}"
-    ws2["C13"] = master_row.get("Delivery Factory", "")
-    ws2["C14"] = master_row.get("Delivery Address", "")
-    ws2["C15"] = master_row.get("Contact Person Name", "")
-    ws2["C16"] = master_row.get("Email", "")
-    ws2["C17"] = master_row.get("Contact", "")
+    ws2["C5"] = clean_val(master_row.get("Client Name"))
+    ws2["C8"] = clean_val(master_row.get("PO Number"))
+    ws2["C9"] = clean_val(master_row.get("Order ID"))
+    ws2["C10"] = clean_val(master_row.get("BD Order no"))
+    ws2["H9"] = f"RFID {clean_val(master_row.get('RFID Tag Type / Model'))}".strip()
+    ws2["C13"] = clean_val(master_row.get("Delivery Factory"))
+    ws2["C14"] = clean_val(master_row.get("Delivery Address"))
+    ws2["C15"] = clean_val(master_row.get("Contact Person Name"))
+    ws2["C16"] = clean_val(master_row.get("Email"))
+    ws2["C17"] = clean_val(master_row.get("Contact"))
 
     start_row = 21
     n_sku = len(df_sku)
@@ -60,15 +82,15 @@ if sku_file and master_file:
         for c in range(1, 10):
             ws2.cell(r, c).value = None
 
-    for i, r in enumerate(df_sku.itertuples(index=False)):
+    for i, (_, r) in enumerate(df_sku.iterrows()):
         curr = start_row + i
+        sku_val = get_col(r, ["SKU", "SKU编号", "SKU编码", "SKU号"])
         ws2.cell(curr, 1, i + 1)
-        ws2.cell(curr, 2, getattr(r, "SKU", ""))
-        ws2.cell(curr, 3, getattr(r, "颜色说明", ""))
-        ws2.cell(curr, 4, getattr(r, "尺码（文字）", ""))
-        ws2.cell(curr, 6, getattr(r, "SKU条形码", ""))
-        qty_val = getattr(r, "RFID订单数量", 0)
-        ws2.cell(curr, 7, int(float(qty_val if pd.notna(qty_val) else 0)))
+        ws2.cell(curr, 2, clean_val(sku_val))
+        ws2.cell(curr, 3, clean_val(get_col(r, ["颜色说明", "颜色说明 "])))
+        ws2.cell(curr, 4, clean_val(get_col(r, ["尺码（文字）", "尺码 (文字) ", "尺码(文字)"])))
+        ws2.cell(curr, 6, clean_val(get_col(r, ["SKU条形码", "SKU条形码 "])))
+        ws2.cell(curr, 7, clean_int(get_col(r, ["RFID订单数量", "RFID订单数量 "])))
 
     total_row = start_row + n_sku
     ws2.cell(total_row, 1, "TOTAL QUANTITY (PCS)")
