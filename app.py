@@ -12,6 +12,7 @@ st.title("RFID Sticker & Packing List Generator")
 
 TEMPLATE_1_NAME = "Quanity Sticker.xxx (Template-1).xlsx"
 TEMPLATE_2_NAME = "PL_JS_MIWHWH705G-00-KT01  RF-HNG-26-177  (2057) (Template-2).xlsx"
+TEMPLATE_3_NAME = "Carton Sticker -Template 3.xlsx"
 TRACKER_SHEET_NAME = "RFID Order & Production Tracker"
 
 
@@ -19,11 +20,16 @@ def find_template(name: str) -> str:
     for p in (os.path.join("templates", name), name):
         if os.path.exists(p):
             return p
-    tag = "Template-1" if "Template-1" in name else "Template-2"
+    if "Template-1" in name:
+        tag = "Template-1"
+    elif "Template-2" in name:
+        tag = "Template-2"
+    else:
+        tag = "Template 3"
     for folder in (".", "templates"):
         if os.path.isdir(folder):
             for fn in os.listdir(folder):
-                if fn.endswith(".xlsx") and tag in fn:
+                if fn.endswith(".xlsx") and (tag in fn or "Template-3" in fn and tag == "Template 3"):
                     return os.path.join(folder, fn)
     raise FileNotFoundError(name)
 
@@ -466,6 +472,67 @@ def build_sticker(sku_rows: list[dict], mr: pd.Series) -> bytes:
     return out.getvalue()
 
 
+def build_carton_sticker(sku_rows: list[dict], mr: pd.Series, fallback_carton: str = "") -> bytes:
+    tpl_path = find_template(TEMPLATE_3_NAME)
+    wb = openpyxl.load_workbook(tpl_path)
+    ws = wb["Sheet1"] if "Sheet1" in wb.sheetnames else wb.active
+    ws.sheet_view.view = "normal"
+
+    headers = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
+    col_map = {str(h).strip(): idx + 1 for idx, h in enumerate(headers) if h is not None}
+
+    order_qty_val = clean_int(
+        get_col(mr, ["Order Qty", "Total Qty", "Order Quantity", "Qty"])
+    )
+    if order_qty_val is None:
+        order_qty_val = sum(
+            clean_int(pick_sku_val(it, ["RFID订单数量", "Quantity", "Qty (PCS)", "Qty", "数量"])) or 0
+            for it in sku_rows
+        )
+
+    size_val = get_col(mr, ["Size", "Sizes"])
+    if not size_val:
+        seen = []
+        for it in sku_rows:
+            s = pick_sku_val(it, ["尺码 (文字)", "尺码代码", "Size", "尺码"])
+            if s and s not in seen:
+                seen.append(s)
+        size_val = ",".join(seen)
+
+    colour_val = get_col(mr, ["Colour", "Color", "Colours"])
+    if not colour_val:
+        seen = []
+        for it in sku_rows:
+            c = pick_sku_val(it, ["颜色说明", "Colour", "Color", "颜色代码", "颜色"])
+            if c and c not in seen:
+                seen.append(c)
+        colour_val = ", ".join(seen)
+
+    carton_no_val = (
+        fallback_carton.strip()
+        or get_col(mr, ["Carton No.", "Carton Number", "Carton No", "CTN No.", "Carton"])
+    )
+
+    row_data = {
+        "Order ID": get_col(mr, ["Order ID"]),
+        "Order Qty": order_qty_val,
+        "Size": size_val,
+        "Colour": colour_val,
+        "Delivery Factory": get_col(mr, ["Delivery Factory"]),
+        "Delivery Adress": get_col(mr, ["Delivery Adress", "Delivery Address"]),
+        "Contact Phone": get_col(mr, ["Contact Phone", "Contact"]),
+        "Carton No": carton_no_val,
+    }
+
+    for col_name, value in row_data.items():
+        if col_name in col_map:
+            safe_set(ws, 2, col_map[col_name], value)
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
 col1, col2 = st.columns(2)
 with col1:
     sku_file = st.file_uploader("Upload SKU明细.xlsx", type=["xlsx"])
@@ -478,7 +545,7 @@ if sku_file and tracker_file:
 
     order_col = next((c for c in df_master.columns if norm_key(c) == "orderid"), None)
     if not order_col:
-        st.error("Tracker ফাইলে 'Order ID' কলাম পাওয়া যায়নি।")
+        st.error("Tracker ফাইলে 'Order ID' কলাম পাওয়া যায়নি।")
         st.stop()
 
     order_ids = [x for x in df_master[order_col].dropna().astype(str).map(str.strip).unique() if x]
@@ -519,8 +586,9 @@ if sku_file and tracker_file:
 
     pl_bytes = build_packing_list(sku_rows, mr, fallback_carton=fallback_carton)
     st_bytes = build_sticker(sku_rows, mr)
+    cs_bytes = build_carton_sticker(sku_rows, mr, fallback_carton=fallback_carton)
 
-    d1, d2 = st.columns(2)
+    d1, d2, d3 = st.columns(3)
     with d1:
         st.download_button(
             "Download Template-2 Packing List (.xlsx)",
@@ -533,5 +601,12 @@ if sku_file and tracker_file:
             "Download Template-1 Sticker (.xlsx)",
             data=st_bytes,
             file_name=f"Sticker_{selected_order}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    with d3:
+        st.download_button(
+            "Download Template-3 Carton Sticker (.xlsx)",
+            data=cs_bytes,
+            file_name=f"Carton_Sticker_{selected_order}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
