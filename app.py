@@ -14,6 +14,7 @@ TEMPLATE_1_NAME = "Quanity Sticker.xxx (Template-1).xlsx"
 TEMPLATE_2_NAME = "PL_JS_MIWHWH705G-00-KT01  RF-HNG-26-177  (2057) (Template-2).xlsx"
 TEMPLATE_3_NAME = "Carton Sticker -Template 3.xlsx"
 TRACKER_SHEET_NAME = "RFID Order & Production Tracker"
+CARTON_SIZE_SEPARATOR = ", "
 
 
 def find_template(name: str) -> str:
@@ -29,7 +30,7 @@ def find_template(name: str) -> str:
     for folder in (".", "templates"):
         if os.path.isdir(folder):
             for fn in os.listdir(folder):
-                if fn.endswith(".xlsx") and (tag in fn or "Template-3" in fn and tag == "Template 3"):
+                if fn.endswith(".xlsx") and (tag in fn or ("Template-3" in fn and tag == "Template 3")):
                     return os.path.join(folder, fn)
     raise FileNotFoundError(name)
 
@@ -130,12 +131,16 @@ def get_merge_anchor(ws, r: int, c: int) -> tuple[int, int]:
     return (r, c)
 
 
-def safe_set(ws, r: int, c: int, val) -> None:
+def safe_set(ws, r: int, c: int, val, force_text: bool = False) -> None:
     if is_merged_secondary(ws, r, c):
         return
     cell = ws.cell(r, c)
     if isinstance(val, str) and val.startswith("="):
         cell.value = val
+        return
+    if force_text:
+        cell.value = "" if val is None else str(val)
+        cell.number_format = "@"
         return
     if isinstance(val, str) and re.fullmatch(r"\d{15,}", val):
         cell.value = val
@@ -291,7 +296,7 @@ def load_sku_df(file_obj) -> pd.DataFrame:
     markers = {
         "sku", "skubarcode", "barcode", "color", "colour", "size",
         "qty", "qtypcs", "quantity", "orderid", "po", "ponumber",
-        "颜色", "颜色说明", "颜色代码", "尺码", "尺码文字", "尺码代码", "尺码混合",
+        "颜色", "颜色说明", "颜色代码", "尺码", "尺码文字", "尺码代码", "尺码混合", "尺码inch",
         "数量", "rfid订单数量", "条码", "sku条形码", "款号",
     }
 
@@ -387,7 +392,7 @@ def build_packing_list(sku_rows: list[dict], mr: pd.Series, fallback_carton: str
         safe_set(ws, r, 1, idx + 1)
         safe_set(ws, r, 2, pick_sku_val(item, ["SKU", "SKU Code", "Item Code", "款号"]))
         safe_set(ws, r, 3, pick_sku_val(item, ["颜色说明", "Colour", "Color", "颜色代码", "颜色"]))
-        safe_set(ws, r, 4, pick_sku_val(item, ["尺码 (文字)", "尺码代码", "尺码 (CM)", "尺码 (inch)", "Size", "尺码"]))
+        safe_set(ws, r, 4, pick_sku_val(item, ["尺码（inch）", "尺码 (inch)", "尺码 (文字)", "尺码代码", "Size", "尺码"]))
         safe_set(ws, r, 5, age_group_val)
         safe_set(ws, r, 6, pick_sku_val(item, ["SKU条形码", "国家条形码", "Barcode", "SKU Barcode", "条码"]))
         qty_val = clean_int(pick_sku_val(item, ["RFID订单数量", "Qty (PCS)", "Quantity", "Qty", "数量"]))
@@ -460,7 +465,7 @@ def build_sticker(sku_rows: list[dict], mr: pd.Series) -> bytes:
         ws.row_dimensions[idx].height = 20
         barcode = pick_sku_val(item, ["SKU条形码", "SKU Barcode", "国家条形码", "Barcode", "SKU", "条码", "款号"])
         color = pick_sku_val(item, ["颜色说明", "Color", "Colour", "颜色代码", "颜色"])
-        size = pick_sku_val(item, ["尺码 (文字)", "尺码代码", "尺码 (CM)", "尺码 (inch)", "尺码 (混合)", "Size", "尺码"])
+        size = pick_sku_val(item, ["尺码（inch）", "尺码 (inch)", "尺码 (文字)", "尺码代码", "尺码 (混合)", "Size", "尺码"])
         qty_val = clean_int(pick_sku_val(item, ["RFID订单数量", "Quantity", "Qty (PCS)", "Qty", "数量"]))
         safe_set(ws, idx, 1, barcode)
         safe_set(ws, idx, 2, color)
@@ -494,10 +499,10 @@ def build_carton_sticker(sku_rows: list[dict], mr: pd.Series, fallback_carton: s
     if not size_val:
         seen = []
         for it in sku_rows:
-            s = pick_sku_val(it, ["尺码 (文字)", "尺码代码", "Size", "尺码"])
+            s = pick_sku_val(it, ["尺码（inch）", "尺码 (inch)", "尺码 (文字)", "尺码代码", "Size", "尺码"])
             if s and s not in seen:
                 seen.append(s)
-        size_val = ",".join(seen)
+        size_val = CARTON_SIZE_SEPARATOR.join(seen)
 
     colour_val = get_col(mr, ["Colour", "Color", "Colours"])
     if not colour_val:
@@ -526,7 +531,7 @@ def build_carton_sticker(sku_rows: list[dict], mr: pd.Series, fallback_carton: s
 
     for col_name, value in row_data.items():
         if col_name in col_map:
-            safe_set(ws, 2, col_map[col_name], value)
+            safe_set(ws, 2, col_map[col_name], value, force_text=(col_name == "Size"))
 
     out = io.BytesIO()
     wb.save(out)
